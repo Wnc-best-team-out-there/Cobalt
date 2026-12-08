@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.tmp
+.venv/
+.env
+
+# Runtime-generated output
+bin/SavedMaps/test_plans/
+bin/SavedMaps/recordings/
+bin/SavedMaps/results/
+*_failure.png
