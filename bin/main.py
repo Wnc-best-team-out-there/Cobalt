@@ -57,7 +57,7 @@ def main():
     init(autoreset=True)
     try:
         from bin.Engine.Utils.loader import loading_screen
-        loading_screen(duration=2.0, wait_for_enter=False)
+        loading_screen(duration=0.0, wait_for_enter=True)
     except Exception as Error:
         print(Fore.YELLOW + "Cobalt splash could not be displayed: {}".format(Error) + Style.RESET_ALL)
     from bin.Engine.Utils.Core.WebsiteTestingMenu import WebsiteTestingMenu
