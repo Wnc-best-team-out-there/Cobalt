@@ -133,7 +133,7 @@ class WebsiteTestingMenu:
         Mode = self._Mode()
         Scope = self._Scope()
         Render = self._Prompt("Use Selenium to inspect rendered HTML too? [Y/n]: ", "y").lower() not in ("n", "no")
-        self._Print("Reading source files{}...".format(" and launching a visible browser" if Render else ""), Fore.BLUE)
+        self._Print("Reading source files, including subfolders{}...".format(" and launching a visible browser" if Render else ""), Fore.BLUE)
         Plan = self.Manager.ScanLocal(ProjectPath, Name, Mode, Scope, Render, self._AI() if Mode == "ai" else None, "", self._ProgressScan)
         self._ShowPlanSummary(Plan)
         self._Print("Saved to {}".format(self.Manager.MapPath(Plan["name"])), Fore.GREEN)
@@ -145,6 +145,9 @@ class WebsiteTestingMenu:
             len(Plan.get("pages", [])), len(Plan.get("routes", [])), len(Plan.get("elements", [])), len(Plan.get("forms", []))))
         self._Print("  scenarios: {} | mode: {} | scope: {}".format(
             len(Plan.get("scenarios", [])), Plan.get("scan_mode", "traditional"), Plan.get("scope", "standard")))
+        if "file_count" in Source:
+            self._Print("  source files: {} | subfolders: {}".format(
+                Source["file_count"], Source.get("directory_count", 0)), Fore.BLUE)
         if Source.get("frameworks"):
             self._Print("  detected frameworks: {}".format(", ".join(Source["frameworks"])), Fore.BLUE)
         if Plan.get("ai_error"):

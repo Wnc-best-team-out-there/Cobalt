@@ -4,8 +4,7 @@ __pycache__/
 .venv/
 .env
 
-# Runtime-generated output
-bin/SavedMaps/test_plans/
-bin/SavedMaps/recordings/
-bin/SavedMaps/results/
+# Runtime-generated output and local settings
+bin/SavedMaps/
+bin/Log/Settings/AI.json
 *_failure.png

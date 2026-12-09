@@ -35,6 +35,63 @@ class WebsiteTestingTests(unittest.TestCase):
             self.assertTrue(Result["pages"][0]["elements"])
             self.assertTrue(Result["forms"])
 
+    def test_local_scanner_detects_frameworks_in_nested_projects(self):
+        with tempfile.TemporaryDirectory() as Directory:
+            ProjectPath = Path(Directory)
+            NestedProject = ProjectPath / "apps" / "website"
+            NestedProject.mkdir(parents=True)
+            (ProjectPath / "package.json").write_text(
+                json.dumps({"dependencies": {"vue": "3"}}), encoding="utf-8"
+            )
+            (NestedProject / "package.json").write_text(
+                json.dumps({"dependencies": {"react": "19"}, "devDependencies": {"next": "15"}}),
+                encoding="utf-8",
+            )
+            (NestedProject / "index.html").write_text('<button id="go">Go</button>', encoding="utf-8")
+            Result = LocalProjectScanner().Scan(ProjectPath)
+            self.assertEqual(Result["source_analysis"]["frameworks"], ["Next.js", "React", "Vue"])
+            self.assertIn("/apps/website", Result["routes"])
+            self.assertEqual(Result["pages"][0]["elements"][0]["selector"], "#go")
+
+    def test_local_scanner_reports_recursive_folder_inventory(self):
+        with tempfile.TemporaryDirectory() as Directory:
+            ProjectPath = Path(Directory)
+            for Folder in ("z-site", "a-site/pages", "empty", "a-site/node_modules/dependency"):
+                (ProjectPath / Folder).mkdir(parents=True)
+            for FileName, Content in {
+                "z-site/index.html": '<a href="/help">Help</a>',
+                "a-site/pages/contact.html": '<input id="email" type="email">',
+                "a-site/router.ts": 'const route = "/nested-route";',
+                "a-site/node_modules/dependency/index.html": "<button>Ignore me</button>",
+                "a-site/node_modules/dependency/package.json": '{"dependencies":{"svelte":"5"}}',
+            }.items():
+                (ProjectPath / FileName).write_text(Content, encoding="utf-8")
+            Result = LocalProjectScanner().Scan(ProjectPath)
+            Source = Result["source_analysis"]
+            self.assertEqual(Source.get("directories"), ["a-site", "a-site/pages", "empty", "z-site"])
+            self.assertEqual(Source["directory_count"], 4)
+            self.assertEqual(Source["files"], [
+                "a-site/router.ts", "a-site/pages/contact.html", "z-site/index.html"
+            ])
+            self.assertEqual(Source["file_count"], 3)
+            self.assertEqual(Source["frameworks"], [])
+            self.assertEqual(Result["routes"], ["/a-site/pages/contact", "/help", "/nested-route", "/z-site"])
+            self.assertEqual(len(Result["pages"]), 2)
+            self.assertEqual(len(Result["elements"]), 2)
+
+    def test_local_scanner_keeps_scanning_after_invalid_nested_manifests(self):
+        for Manifest in ('not json', '[]', '{"dependencies": []}', '{"devDependencies": null}'):
+            with self.subTest(manifest=Manifest), tempfile.TemporaryDirectory() as Directory:
+                ProjectPath = Path(Directory)
+                NestedProject = ProjectPath / "nested"
+                NestedProject.mkdir()
+                (NestedProject / "package.json").write_text(Manifest, encoding="utf-8")
+                (NestedProject / "index.html").write_text('<button id="ok">OK</button>', encoding="utf-8")
+                Result = LocalProjectScanner().Scan(ProjectPath)
+                self.assertEqual(Result["source_analysis"]["frameworks"], [])
+                self.assertEqual(Result["routes"], ["/nested"])
+                self.assertEqual(len(Result["pages"]), 1)
+
     def test_plan_generator_creates_validation_and_combination_scenarios(self):
         SiteMap = {
             "name": "example",

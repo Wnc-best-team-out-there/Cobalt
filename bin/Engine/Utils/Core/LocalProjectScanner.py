@@ -119,7 +119,13 @@ class LocalProjectScanner:
         if PackagePath.exists():
             try:
                 Package = json.loads(PackagePath.read_text(encoding="utf-8"))
-                Dependencies = dict(Package.get("dependencies", {}), **Package.get("devDependencies", {}))
+                if not isinstance(Package, dict):
+                    return []
+                Dependencies = {}
+                for Section in ("dependencies", "devDependencies"):
+                    Values = Package.get(Section, {})
+                    if isinstance(Values, dict):
+                        Dependencies.update(Values)
                 for Name, Label in (("react", "React"), ("next", "Next.js"), ("vue", "Vue"), ("svelte", "Svelte"), ("angular", "Angular")):
                     if Name in Dependencies:
                         Frameworks.add(Label)
@@ -128,14 +134,22 @@ class LocalProjectScanner:
         return sorted(Frameworks)
 
     def Scan(self, ProjectPath, Browser=None, Render=False, Progress=None):
+        """Inspect supported website sources throughout a folder and its subfolders."""
         ProjectPath = Path(ProjectPath).expanduser().resolve()
         if not ProjectPath.is_dir():
             raise ValueError("Select a valid website project folder.")
         Pages = []
         SourceRoutes = set()
         SourceFiles = []
+        SourceDirectories = []
+        Frameworks = set()
         for Root, Directories, Files in os.walk(ProjectPath):
-            Directories[:] = [Name for Name in Directories if Name not in self.SkipFolders]
+            Directories[:] = sorted(Name for Name in Directories if Name not in self.SkipFolders)
+            RelativeDirectory = Path(Root).relative_to(ProjectPath)
+            if RelativeDirectory != Path("."):
+                SourceDirectories.append(RelativeDirectory.as_posix())
+            if "package.json" in Files:
+                Frameworks.update(self._Frameworks(Path(Root)))
             for FileName in sorted(Files):
                 FilePath = Path(Root) / FileName
                 if FilePath.suffix.lower() not in self.SupportedExtensions:
@@ -143,7 +157,7 @@ class LocalProjectScanner:
                 Text = self._Read(FilePath)
                 if not Text:
                     continue
-                RelativePath = str(FilePath.relative_to(ProjectPath))
+                RelativePath = FilePath.relative_to(ProjectPath).as_posix()
                 SourceFiles.append(RelativePath)
                 SourceRoutes.update(self._SourceRoutes(Text))
                 if FilePath.suffix.lower() not in (".html", ".htm"):
@@ -190,9 +204,11 @@ class LocalProjectScanner:
             "elements": [Element for Page in Pages for Element in Page.get("elements", [])],
             "forms": [Form for Page in Pages for Form in Page.get("forms", [])],
             "source_analysis": {
+                "directories": SourceDirectories,
+                "directory_count": len(SourceDirectories),
                 "files": SourceFiles,
                 "file_count": len(SourceFiles),
-                "frameworks": self._Frameworks(ProjectPath),
+                "frameworks": sorted(Frameworks),
                 "rendered_pages": sum(1 for Page in Pages if Page.get("rendered")),
             },
         }
