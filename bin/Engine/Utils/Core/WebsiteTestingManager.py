@@ -13,6 +13,7 @@ from bin.Engine.Utils.Core.RecordingManager import RecordingManager
 from bin.Engine.Utils.Core.TestPlanExecutor import TestPlanExecutor
 from bin.Engine.Utils.Core.TestPlanGenerator import TestPlanGenerator
 from bin.Engine.Utils.Core.TestPlanStorage import TestPlanStorage
+from bin.Engine.Utils.Core.WordReportExporter import WordReportExporter
 
 
 class WebsiteTestingManager:
@@ -69,34 +70,77 @@ class WebsiteTestingManager:
     def ScanLive(self, BaseUrl, Name, MaxPages=20, Mode="traditional", Scope="standard", AIPlanner=None, Request="", Progress=None):
         SiteMap = LiveWebsiteScanner(BrowserManager()).Scan(BaseUrl, Name, MaxPages, Progress)
         SiteMap["name"] = self.ValidateName(Name)
-        AIPlan = None
-        AIError = ""
-        if str(Mode).lower() == "ai" and AIPlanner:
-            try:
-                AIPlan = AIPlanner.PlanTests(SiteMap, "", Request or "Generate useful UI tests for the discovered pages.")
-            except Exception as Error:
-                AIError = str(Error)
-        return self.SaveMap(self.Generator.Generate(SiteMap, Mode=Mode, Scope=Scope, AIPlan=AIPlan, AIError=AIError))
+        return self._GeneratePlan(SiteMap, Mode, Scope, AIPlanner, Request)
 
-    def ScanLocal(self, ProjectPath, Name, Mode="traditional", Scope="standard", Render=True, AIPlanner=None, Request="", Progress=None):
+    def ScanLocal(self, ProjectPath, Name, Mode="traditional", Scope="standard", Render=True, AIPlanner=None, Request="", Progress=None, BaseUrl=""):
+        if BaseUrl and not BaseUrl.startswith(("http://", "https://")):
+            raise ValueError("The running website URL must start with http:// or https://.")
+        SiteMap = LocalProjectScanner().Scan(ProjectPath, Progress=Progress)
+        SiteMap["base_url"] = BaseUrl.rstrip("/")
+        if BaseUrl:
+            for Page in SiteMap["pages"]:
+                if Page.get("source_only"):
+                    continue
+                Page["source_url"] = Page["url"]
+                Page["url"] = urljoin(BaseUrl.rstrip("/") + "/", Page.get("route", "").lstrip("/")) if Page.get("route", "") not in ("", "/") else BaseUrl
         Browser = BrowserManager() if Render else None
         try:
             if Browser:
-                Browser.Start()
-            SiteMap = LocalProjectScanner().Scan(ProjectPath, Browser=Browser, Render=Render, Progress=Progress)
+                try:
+                    Browser.Start()
+                except Exception as Error:
+                    SiteMap["source_analysis"]["browser_error"] = "Selenium unavailable; source inspection retained: {}".format(Error)
+                else:
+                    if BaseUrl:
+                        try:
+                            Browser.Open(BaseUrl)
+                            Rendered = Browser.MapPage()
+                            Rendered.update({"route": "/", "rendered": True, "source_only": False})
+                            SiteMap["pages"].append(Rendered)
+                        except Exception as Error:
+                            SiteMap["source_analysis"]["render_error"] = str(Error)
+                    for Page in SiteMap["pages"]:
+                        if Page.get("rendered"):
+                            continue
+                        if not Page.get("url"):
+                            continue
+                        try:
+                            Browser.Open(Page["url"])
+                            Page.update(Browser.MapPage())
+                            Page["rendered"] = True
+                        except Exception as Error:
+                            Page["render_error"] = str(Error)
         finally:
             if Browser:
                 Browser.Close()
+        SiteMap["elements"] = [Element for Page in SiteMap["pages"] for Element in Page.get("elements", [])]
+        SiteMap["forms"] = [Form for Page in SiteMap["pages"] for Form in Page.get("forms", [])]
+        SiteMap["source_analysis"]["rendered_pages"] = sum(bool(Page.get("rendered")) for Page in SiteMap["pages"])
         SiteMap["name"] = self.ValidateName(Name)
         self.ProjectPath, self.Routes = SiteMap["project_path"], SiteMap["routes"]
-        AIPlan = None
-        AIError = ""
-        if str(Mode).lower() == "ai" and AIPlanner:
+        return self._GeneratePlan(SiteMap, Mode, Scope, AIPlanner, Request)
+
+    def _GeneratePlan(self, SiteMap, Mode, Scope, Planner, Request):
+        AIPlan, AIError = None, ""
+        if str(Mode).lower() == "paste":
+            if Planner is None:
+                raise ValueError("A planner is required to validate a pasted plan.")
+            AIPlan = Planner.ParsePlan(Request)
+        elif str(Mode).lower() == "ai":
             try:
-                AIPlan = AIPlanner.PlanTests(SiteMap, "", Request or "Generate useful UI tests for the discovered local website.")
+                if Planner is None:
+                    raise RuntimeError("Configure the AI endpoint and model before using AI mode.")
+                AIPlan = Planner.PlanTests(SiteMap, "", Request or "Test every discovered form, button, link, and input; include valid, invalid, missing, and combination cases.")
             except Exception as Error:
                 AIError = str(Error)
-        return self.SaveMap(self.Generator.Generate(SiteMap, Mode=Mode, Scope=Scope, AIPlan=AIPlan, AIError=AIError))
+        Plan = self.SaveMap(self.Generator.Generate(SiteMap, Mode=Mode, Scope=Scope, AIPlan=AIPlan, AIError=AIError))
+        Plan["report_path"] = str(self.ExportWordReport(Plan))
+        return self.SaveMap(Plan)
+
+    def ExportWordReport(self, Plan, Destination=None):
+        Name = self.ValidateName(Plan["name"])
+        Destination = Destination or self.Storage.RootPath / "reports" / (Name + ".docx")
+        return WordReportExporter().Export(Plan, Destination)
 
     def ScanWebsite(self, BaseUrl, Name="Automatic UI map", MaxPages=50, Progress=None):
         return self.ScanLive(BaseUrl, Name, MaxPages, "traditional", "standard", None, "", Progress)
@@ -137,16 +181,34 @@ class WebsiteTestingManager:
         self.SeleniumDriver = None
         self.Browser = None
 
-    def ExecutePlan(self, Plan, ScenarioIndexes=None, Progress=None):
-        Executor = TestPlanExecutor(BrowserManager())
+    def ExecutePlan(self, Plan, ScenarioIndexes=None, Progress=None, Runtime=None):
+        Executor = TestPlanExecutor(BrowserManager(), Runtime)
         if Plan.get("scenarios"):
-            return Executor.ExecutePlan(Plan, ScenarioIndexes, Progress)
-        if Plan.get("steps"):
+            Result = Executor.ExecutePlan(Plan, ScenarioIndexes, Progress)
+        elif Plan.get("steps") and (Runtime or {}).get("static_only"):
+            Scenario = {"id": "recorded-steps", "name": Plan["name"], "steps": Plan["steps"]}
+            Review = Executor.ExecuteScenario(Scenario, Plan.get("base_url", ""), Plan=Plan)
+            Result = {"status": "reviewed", "success": False, "scenarios": [Review], "completed": 0,
+                      "total": 1, "counts": {"reviewed": 1}, "finished_at": int(time.time())}
+        elif Plan.get("steps"):
             def StepProgress(Index, Total, Step, Status):
                 if Progress:
                     Progress(1, 1, Plan, Index, Total, Step, Status)
-            return Executor.ExecuteSteps(Plan["steps"], Plan.get("base_url", ""), StepProgress)
-        raise ValueError("This test plan has no executable scenarios or recorded steps.")
+            Result = Executor.ExecuteSteps(Plan["steps"], Plan.get("base_url", ""), StepProgress)
+        else:
+            raise ValueError("This test plan has no executable scenarios or recorded steps.")
+        for ScenarioResult in Result.get("scenarios", []):
+            for Scenario in Plan.get("scenarios", []):
+                if Scenario.get("id") == ScenarioResult.get("scenario_id"):
+                    Scenario["status"] = ScenarioResult["status"]
+                    Scenario["errors"] = [Step["error"] for Step in ScenarioResult.get("steps", []) if Step.get("error")]
+        # Persist results for both programmatic and terminal callers.
+        Preview = dict(Plan)
+        Preview["results"] = list(Plan.get("results", [])) + [Result]
+        Result["report_path"] = str(self.ExportWordReport(Preview))
+        self.Storage.SaveResult(Plan, Result)
+        Plan.setdefault("results", []).append(Result)
+        return Result
 
     def ReplayMap(self, TestMap, Progress=None, StepIndexes=None):
         Steps = TestMap.get("steps", [])

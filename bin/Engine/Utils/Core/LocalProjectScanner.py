@@ -16,18 +16,26 @@ class _HtmlPageParser(HTMLParser):
         self.FormStack = []
         self.TextStack = []
         self._Counts = {}
+        self.NodeStack = []
+        self.CurrentSelector = ""
 
     def _Selector(self, Tag, Attributes):
         if Attributes.get("id"):
-            return "#{}".format(Attributes["id"])
-        if Attributes.get("name"):
-            return '{}[name="{}"]'.format(Tag, Attributes["name"].replace('"', '\\"'))
-        self._Counts[Tag] = self._Counts.get(Tag, 0) + 1
-        return "{}:nth-of-type({})".format(Tag, self._Counts[Tag])
+            Value = Attributes["id"]
+            return "#" + Value if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", Value) else "[id={}]".format(json.dumps(Value))
+        return self.CurrentSelector
 
     def handle_starttag(self, Tag, AttributesList):
         Attributes = {str(Key): str(Value or "") for Key, Value in AttributesList}
         Tag = Tag.lower()
+        Counts = self.NodeStack[-1][2] if self.NodeStack else self._Counts
+        Counts[Tag] = Counts.get(Tag, 0) + 1
+        Parent = self.NodeStack[-1][1] + " > " if self.NodeStack else ""
+        self.CurrentSelector = Parent + "{}:nth-of-type({})".format(Tag, Counts[Tag])
+        if Attributes.get("id"):
+            self.CurrentSelector = self._Selector(Tag, Attributes)
+        if Tag not in ("area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"):
+            self.NodeStack.append((Tag, self.CurrentSelector, {}))
         if Tag == "form":
             Form = {
                 "selector": self._Selector(Tag, Attributes),
@@ -38,25 +46,31 @@ class _HtmlPageParser(HTMLParser):
             }
             self.Forms.append(Form)
             self.FormStack.append(Form)
-        Interactive = Tag in ("a", "button", "input", "textarea", "select") or "button" in Attributes.get("role", "").lower()
+        Interactive = Tag in ("a", "button", "input", "textarea", "select") or Attributes.get("role", "").lower() in ("button", "link", "tab", "switch", "checkbox")
         if Interactive:
             Selector = self._Selector(Tag, Attributes)
             Element = {
                 "selector": Selector,
                 "tag": Tag,
-                "type": Attributes.get("type", ""),
+                "type": Attributes.get("type", "").lower(),
                 "name": Attributes.get("name", ""),
                 "id": Attributes.get("id", ""),
                 "placeholder": Attributes.get("placeholder", ""),
                 "aria-label": Attributes.get("aria-label", ""),
+                "role": Attributes.get("role", ""),
+                "disabled": "disabled" in Attributes,
+                "readonly": "readonly" in Attributes,
                 "required": "required" in Attributes or Attributes.get("aria-required", "").lower() == "true",
                 "href": Attributes.get("href", ""),
                 "text": "",
             }
+            for Key in ("min", "max", "step", "minlength", "maxlength", "pattern", "autocomplete"):
+                if Key in Attributes:
+                    Element[Key] = Attributes[Key]
             self.Elements.append(Element)
             if self.FormStack and Tag in ("input", "textarea", "select"):
                 self.FormStack[-1]["fields"].append(Selector)
-            if self.FormStack and Tag == "button" and Attributes.get("type", "submit").lower() in ("submit", "button"):
+            if self.FormStack and ((Tag == "button" and Attributes.get("type", "submit").lower() == "submit") or (Tag == "input" and Attributes.get("type", "").lower() in ("submit", "image"))):
                 self.FormStack[-1]["submit_selector"] = Selector
             if Tag == "a" and Attributes.get("href"):
                 self.Links.append(urljoin(self.SourceUrl, Attributes["href"]))
@@ -72,6 +86,10 @@ class _HtmlPageParser(HTMLParser):
             self.TextStack.pop()
         if Tag == "form" and self.FormStack:
             self.FormStack.pop()
+        for Index in range(len(self.NodeStack) - 1, -1, -1):
+            if self.NodeStack[Index][0] == Tag:
+                del self.NodeStack[Index:]
+                break
 
     def handle_data(self, Data):
         if self.TextStack:
@@ -160,16 +178,15 @@ class LocalProjectScanner:
                 RelativePath = FilePath.relative_to(ProjectPath).as_posix()
                 SourceFiles.append(RelativePath)
                 SourceRoutes.update(self._SourceRoutes(Text))
-                if FilePath.suffix.lower() not in (".html", ".htm"):
+                SourceOnly = FilePath.suffix.lower() not in (".html", ".htm")
+                if SourceOnly and not re.search(r"<(?:form|input|textarea|select|button)(?:\s|>)", Text, re.IGNORECASE):
                     continue
                 Route = self._RouteFromPath(RelativePath)
-                if not Route:
-                    continue
                 FileUrl = FilePath.as_uri()
                 Parser = _HtmlPageParser(FileUrl)
                 Parser.feed(Text)
                 Page = {
-                    "url": FileUrl,
+                    "url": "" if SourceOnly else FileUrl,
                     "route": Route,
                     "title": FilePath.stem,
                     "source_file": RelativePath,
@@ -177,8 +194,9 @@ class LocalProjectScanner:
                     "forms": Parser.Forms,
                     "links": Parser.Links,
                     "rendered": False,
+                    "source_only": SourceOnly,
                 }
-                if Render and Browser:
+                if Render and Browser and not SourceOnly:
                     try:
                         Browser.Open(FileUrl)
                         Rendered = Browser.MapPage()
@@ -193,7 +211,7 @@ class LocalProjectScanner:
                     Progress(len(Pages), 0, FileUrl)
         Pages.sort(key=lambda Page: (Page.get("route") != "/", Page.get("route", "")))
         Routes = set(SourceRoutes)
-        Routes.update(Page["route"] for Page in Pages)
+        Routes.update(Page["route"] for Page in Pages if Page.get("route"))
         if not Pages and not Routes:
             Routes.add("/")
         return {

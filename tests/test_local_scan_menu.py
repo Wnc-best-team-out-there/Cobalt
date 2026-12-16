@@ -20,7 +20,7 @@ class LocalScanMenuTests(unittest.TestCase):
             Manager = WebsiteTestingManager(Root / "plans")
             Menu = WebsiteTestingMenu(Manager)
             Output = io.StringIO()
-            with patch("builtins.input", side_effect=[str(Project), "nested-plan", "t", "s", "n"]), redirect_stdout(Output):
+            with patch("builtins.input", side_effect=[str(Project), "nested-plan", "t", "s", "n", "", "n"]), redirect_stdout(Output):
                 Menu.ScanLocal()
             Plan = Manager.LoadMap("nested-plan")
             self.assertIn("/pages/account", Plan["routes"])
@@ -29,6 +29,8 @@ class LocalScanMenuTests(unittest.TestCase):
             self.assertTrue(Plan["scenarios"])
             self.assertIn("including subfolders", Output.getvalue())
             self.assertIn("source files: 1 | subfolders: 2", Output.getvalue())
+            self.assertTrue(Path(Plan["report_path"]).is_file())
+            self.assertIn("Word report:", Output.getvalue())
 
 
 if __name__ == "__main__":

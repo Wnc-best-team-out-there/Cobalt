@@ -49,7 +49,10 @@ class BrowserManager:
             if (element.id) return '#' + CSS.escape(element.id);
             for (const attribute of ['data-testid', 'data-test', 'name', 'aria-label', 'placeholder']) {
                 const value = element.getAttribute(attribute);
-                if (value) return '[' + attribute + '=' + JSON.stringify(value) + ']';
+                if (value) {
+                    const candidate = '[' + attribute + '=' + JSON.stringify(value) + ']';
+                    if (document.querySelectorAll(candidate).length === 1) return candidate;
+                }
             }
             const parts = [];
             while (element && element.nodeType === 1 && element !== document.body) {
@@ -75,20 +78,24 @@ class BrowserManager:
                 const style = getComputedStyle(element), box = element.getBoundingClientRect();
                 return style.display !== 'none' && style.visibility !== 'hidden' && box.width > 0 && box.height > 0;
             };
-            const elements = [...document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=link]')]
+            const elements = [...document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=link],[role=tab],[role=switch],[role=checkbox]')]
                 .filter(visible).map(element => ({
                     selector: selector(element), tag: element.tagName.toLowerCase(),
                     type: element.type || '', name: element.name || '', id: element.id || '',
                     placeholder: element.getAttribute('placeholder') || '',
                     'aria-label': element.getAttribute('aria-label') || '',
+                    role: element.getAttribute('role') || '', disabled: !!element.disabled, readonly: !!element.readOnly,
+                    min: element.getAttribute('min') || '', max: element.getAttribute('max') || '',
+                    minlength: element.getAttribute('minlength') || '', maxlength: element.getAttribute('maxlength') || '',
+                    pattern: element.getAttribute('pattern') || '',
                     required: !!element.required || element.getAttribute('aria-required') === 'true',
-                    href: element.href || '', value: element.type === 'password' ? '' : (element.value || ''),
-                    text: (element.innerText || element.getAttribute('aria-label') || element.placeholder || element.value || '').trim().slice(0, 120)
+                    href: element.href || '',
+                    text: (element.innerText || element.getAttribute('aria-label') || element.placeholder || '').trim().slice(0, 120)
                 }));
             const forms = [...document.querySelectorAll('form')].map(form => ({
                 selector: selector(form), action: form.action || '', method: (form.method || 'get').toUpperCase(),
                 fields: [...form.querySelectorAll('input,textarea,select')].map(selector),
-                submit_selector: selector(form.querySelector('button[type=submit],input[type=submit],button') || form)
+                submit_selector: selector(form.querySelector('button[type=submit],input[type=submit],button:not([type])'))
             }));
             const links = [...document.querySelectorAll('a[href]')].map(link => link.href).filter(Boolean);
             return {url: location.href, title: document.title, elements, forms, links,
